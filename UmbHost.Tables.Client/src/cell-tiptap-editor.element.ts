@@ -54,6 +54,50 @@ export class UmbHostTableCellTiptapEditor extends UmbElementMixin(LitElement) {
 
   private _configCache?: UmbPropertyEditorConfigCollection;
 
+  /**
+   * Tab must move between table cells, not indent TipTap content.
+   * Umb.Tiptap.TextIndent (and list sink/lift) bind Tab inside the editor, which runs
+   * before the parent cell's keydown handler and writes padding-left: Nrem into the HTML.
+   * Capture Tab here, keep it out of TipTap, then re-dispatch from this host so the
+   * property editor can still navigate cells.
+   *
+   * Only preventDefault when the parent handled the re-dispatch (moved to another cell).
+   * At the first/last cell edge the parent leaves the event alone so the browser can
+   * move focus out of the table — a synthetic KeyboardEvent is untrusted and cannot
+   * perform that native focus move itself.
+   *
+   * Note: do not use `e.target === this` to detect our re-dispatch — shadow retargeting
+   * makes TipTap keydowns also report the host as target. Use composedPath instead.
+   */
+  readonly #blockTipTapTab = (e: KeyboardEvent) => {
+    if (e.key !== 'Tab') return;
+
+    // Only intercept Tab that originated inside our shadow tree (TipTap).
+    // The synthetic re-dispatch is fired on the host and does not include shadowRoot.
+    const path = e.composedPath();
+    if (!this.shadowRoot || !path.includes(this.shadowRoot)) return;
+
+    // Keep TipTap's indent shortcut from seeing Tab, but don't cancel native focus
+    // movement until we know the parent consumed the navigation.
+    e.stopPropagation();
+
+    const handled = !this.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Tab',
+      code: e.code,
+      shiftKey: e.shiftKey,
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    }));
+
+    if (handled) e.preventDefault();
+  };
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.addEventListener('keydown', this.#blockTipTapTab, true);
+  }
+
   private _buildConfigWithoutToolbar(): UmbPropertyEditorConfigCollection {
     return this._configCache ??= new UmbPropertyEditorConfigCollection([
       { alias: 'extensions',   value: this.config?.getValueByAlias<string[]>('extensions') },
@@ -96,6 +140,7 @@ export class UmbHostTableCellTiptapEditor extends UmbElementMixin(LitElement) {
   }
 
   override disconnectedCallback() {
+    this.removeEventListener('keydown', this.#blockTipTapTab, true);
     super.disconnectedCallback();
     try { this._popoverContainer?.hidePopover(); } catch { /* already closed */ }
   }
